@@ -1,0 +1,43 @@
+[project]
+name = "viewtrace"
+version = "0.1.0"
+description = "Review portable UI contracts against independently observed product behavior and design."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "src/viewtrace/contracts/legacy/LICENSE"]
+authors = [
+    { name = "julienm", email = "12081514+julien-m@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "jsonschema>=4.26,<5",
+    "pillow>=12,<13",
+    "pydantic>=2.12,<3",
+    "referencing>=0.35,<1",
+]
+
+[project.scripts]
+viewtrace = "viewtrace.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.14,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
+    "ruff>=0.17.8",
+    "types-jsonschema>=4.26.0.20261220",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 15

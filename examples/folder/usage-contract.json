@@ -1,0 +1,78 @@
+{
+  "version": 2,
+  "kind": "viewtrace-ui-contract",
+  "contract_id": "submit-folder",
+  "actors": [{"id": "submitter", "name": "Folder submitter"}],
+  "entities": [{"id": "folder", "fields": [{"id": "name", "type": "string"}]}],
+  "flows": [{"id": "submit-folder", "entry_screen": "folder"}],
+  "screens": [{
+    "id": "folder",
+    "flow_id": "submit-folder",
+    "root_node": "folder.root",
+    "surface": "web",
+    "title": "Submit a folder",
+    "viewport": {"width": 768, "height": 520},
+    "states": [
+      {"id": "empty"},
+      {"id": "ready"},
+      {"id": "submitting"},
+      {"id": "error"},
+      {"id": "confirmation"},
+      {"id": "details"}
+    ]
+  }],
+  "nodes": [
+    {
+      "id": "folder.root", "screen_id": "folder", "role": "screen",
+      "semantic_id": "folder",
+      "children": ["folder.title", "folder.name", "folder.submit", "folder.details"]
+    },
+    {
+      "id": "folder.title", "screen_id": "folder", "role": "heading",
+      "semantic_id": "folder.title", "text": "Submit a folder"
+    },
+    {
+      "id": "folder.name", "screen_id": "folder", "role": "textbox",
+      "semantic_id": "folder.name", "binding": "folder.name"
+    },
+    {
+      "id": "folder.submit", "screen_id": "folder", "role": "button",
+      "semantic_id": "folder.submit", "text": "Submit",
+      "action": "submit-folder", "entity": "folder"
+    },
+    {
+      "id": "folder.details", "screen_id": "folder", "role": "button",
+      "semantic_id": "folder.details", "text": "Details", "action": "open-details"
+    }
+  ],
+  "guards": [{"id": "folder-named"}],
+  "permissions": [{"id": "can-submit", "actor": "submitter", "action": "submit-folder", "entity": "folder"}],
+  "mutations": [{
+    "id": "create-folder", "method": "POST", "endpoint": "/api/folders", "entity": "folder",
+    "request": {}, "response": {}, "success_state": "confirmation", "error_state": "error"
+  }],
+  "actions": [
+    {
+      "id": "submit-folder", "node": "folder.submit", "trigger": "click",
+      "guard": "folder-named", "permission": "can-submit", "mutation": "create-folder",
+      "success_transition": "submitted", "error_transition": "rejected"
+    },
+    {"id": "open-details", "node": "folder.details", "trigger": "click", "kind": "state_change", "event": "submit", "precondition": "none", "success_transition": "show-details"}
+  ],
+  "transitions": [
+    {
+      "id": "submitted", "flow": "submit-folder", "from_screen": "folder", "to_screen": "folder",
+      "from_state": "ready", "to_state": "confirmation", "trigger": "submit-folder", "action": "submit-folder"
+    },
+    {
+      "id": "rejected", "flow": "submit-folder", "from_screen": "folder", "to_screen": "folder",
+      "from_state": "ready", "to_state": "error", "trigger": "submit-folder", "action": "submit-folder"
+    },
+    {
+      "id": "show-details", "flow": "submit-folder", "from_screen": "folder", "to_screen": "folder",
+      "from_state": "empty", "to_state": "details", "trigger": "open-details", "action": "open-details"
+    }
+  ],
+  "needs_review": false,
+  "needs_clarification": []
+}

@@ -1,0 +1,19 @@
+html { color: #172941; background: #edf2f7; font: 16px system-ui, sans-serif; }
+body { margin: 0; }
+.panel {
+  background: white;
+  border-radius: 12px;
+  max-width: 432px;
+  margin: 32px auto;
+  padding: 24px;
+  display: grid;
+  row-gap: 16px;
+}
+.fields { display: grid; row-gap: 12px; }
+h1 { margin: 0; font-size: 24px; }
+p { margin: 0; }
+.status { min-height: 24px; }
+input, button { font: inherit; border-radius: 8px; }
+input { outline: none; padding: 8px 12px; border: 1px solid #62728a; }
+button { border: 0; color: white; background: #184584; padding: 8px 16px; }
+button:disabled { background: #62728a; }

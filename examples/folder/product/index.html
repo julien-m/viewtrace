@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Submit a folder</title>
+  <link rel="stylesheet" href="/product.css">
+  <script src="/product.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Submit a folder</h1>
+    <form>
+      <label for="folder">Folder name</label>
+      <input id="folder" name="folder" type="text" required autocomplete="off">
+      <button type="submit" disabled>Submit</button>
+    </form>
+    <p role="status" id="status"></p>
+    <button id="review" type="button" aria-expanded="false" aria-controls="help">Details</button>
+    <p id="help" hidden>Choose a useful folder name.</p>
+  </main>
+</body>
+</html>

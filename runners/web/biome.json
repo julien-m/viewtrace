@@ -1,0 +1,4 @@
+{
+	"files": { "includes": ["**", "!dist", "!package-lock.json"] },
+	"linter": { "rules": { "recommended": true } }
+}
