@@ -208,6 +208,10 @@ def test_built_zip_copies_static_imports_and_reexports(
         "build/ready.html": b'<script type="module" src="bundle.js"></script>',
         "build/bundle.js": (
             b'const note = `\nimport ghost from "./quoted.js"\n`;'
+            b'const attribute = /["]([^"]*)["]/g;'
+            b'const tags = "widget-import".split(" ");'
+            b'const metrics = { return: 10 };'
+            b'const ratio = metrics. /* annualized */ return / "items/count".length;'
             b'/*\nexport { ghost } from "./comment.js"\n*/' + import_clause
         ),
         "build/chunk.js": reexport_clause,

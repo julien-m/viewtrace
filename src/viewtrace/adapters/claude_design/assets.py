@@ -34,6 +34,15 @@ _JS_IMPORT_CLAUSE = (
     rf"(?:{_JS_NAME}(?:{_JS_TRIVIA},{_JS_TRIVIA}{_JS_IMPORT_BINDINGS})?|{_JS_IMPORT_BINDINGS})"
 )
 _JS_EXPORT_CLAUSE = rf"(?:{_JS_NAMED_BINDINGS}|\*(?:{_JS_AS}(?:{_JS_NAME}|{_JS_STRING}))?)"
+# Match regular expression literals where a preceding token expects an operand.
+# A slash after an operand can be division and must not hide a module reference.
+_JS_REGEX_PREFIX = r"(?:\A|(?<=[=(:,;!?&|{\[]))"
+_JS_REGEX_ESCAPE = r"\\[^\r\n\u2028\u2029]"
+_JS_REGEX_CLASS = rf"\[(?:{_JS_REGEX_ESCAPE}|[^\]\\\r\n\u2028\u2029])*+\]"
+_JS_REGEX = (
+    rf"{_JS_REGEX_PREFIX}\s*+/(?![*/])"
+    rf"(?:{_JS_REGEX_ESCAPE}|{_JS_REGEX_CLASS}|[^/\[\\\r\n\u2028\u2029])++/[a-zA-Z]*+"
+)
 _JS_MODULE_REFERENCE = re.compile(
     # Scan ordinary module clauses and literal calls in one pass so their keywords
     # inside comments, quoted text and member access do not start a match.
@@ -43,7 +52,7 @@ _JS_MODULE_REFERENCE = re.compile(
     rf"|(?:{_JS_IMPORT_CLAUSE}{_JS_FROM})?(?P<imported>{_JS_STRING}))"
     rf"|(?<![\w$])export(?![\w$]){_JS_TRIVIA}{_JS_EXPORT_CLAUSE}{_JS_FROM}"
     rf"(?P<exported>{_JS_STRING})"
-    rf"|{_JS_COMMENT}|{_JS_STRING}|`(?:\\[\s\S]|[^`\\])*`"
+    rf"|{_JS_REGEX}|{_JS_COMMENT}|{_JS_STRING}|`(?:\\[\s\S]|[^`\\])*`"
 )
 _SRCSET_TOKEN = re.compile(r"[^ ,\t\n\r\f][^\t\n\r\f ]*")
 _SRC_TAGS = {
