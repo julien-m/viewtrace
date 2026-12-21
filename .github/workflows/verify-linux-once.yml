@@ -43,8 +43,8 @@ jobs:
           npm run build
           npm run check
           npm run typecheck
-          npm test
           npm exec -- playwright install --with-deps chromium --only-shell
+          npm test
       - name: Run the independent folder application
         run: |
           cd "$RUNNER_TEMP/viewtrace"
