@@ -1,6 +1,6 @@
 [project]
 name = "viewtrace"
-version = "0.1.0"
+version = "0.2.0"
 description = "Review portable UI contracts against independently observed product behavior and design."
 readme = "README.md"
 license = "MIT"
@@ -11,6 +11,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "jsonschema>=4.26,<5",
+    "mistune>=3.0,<4",
     "pillow>=12,<13",
     "pydantic>=2.12,<3",
     "referencing>=0.35,<1",

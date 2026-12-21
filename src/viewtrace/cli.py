@@ -34,12 +34,31 @@ def _parser() -> argparse.ArgumentParser:
     _add_path_flags(compare, "prepared", "reference", "actual", "out")
     verify = commands.add_parser("verify", help="Recompute a report from its inputs.")
     _add_path_flags(verify, "report", "prepared", "reference", "actual")
-    for command in (validate, prepare, files, claude, penflow, compare, verify):
+    claude_code = commands.add_parser(
+        "claude-code", help="Manage the optional local hook in a LiveSpec project."
+    )
+    hook_actions = claude_code.add_subparsers(dest="action", required=True)
+    install = hook_actions.add_parser("install", help="Install or update the project hook.")
+    uninstall = hook_actions.add_parser("uninstall", help="Remove only ViewTrace's hook entries.")
+    dispatch = hook_actions.add_parser("dispatch", help="Handle a Claude Code event on stdin.")
+    for action in (install, uninstall, dispatch):
+        action.add_argument("--project", type=Path, default=Path.cwd())
+    _add_path_flags(install, "config")
+    _add_path_flags(dispatch, "config")
+    dispatch.add_argument("--digest", required=True)
+    for command in (validate, prepare, files, claude, penflow, compare, verify, install, uninstall):
         command.add_argument("--json", action="store_true", help="Print JSON on standard output.")
     return parser
 
 
 def _run(args: argparse.Namespace) -> tuple[dict[str, object], int]:
+    if args.command == "claude-code":
+        from .claude_code import configure
+
+        try:
+            return configure(args.project, args.config if args.action == "install" else None)
+        except TypeError as error:
+            raise ValueError(str(error)) from error
     if args.command == "import" and args.adapter == "files":
         return import_files(args.source, args.map, args.out), 0
     if args.command == "import" and args.adapter == "claude-design":
@@ -64,6 +83,10 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, object], int]:
 
 def main() -> int:
     args = _parser().parse_args()
+    if args.command == "claude-code" and args.action == "dispatch":
+        from .claude_code import dispatch
+
+        return dispatch(args.project, args.config, args.digest)
     try:
         payload, status = _run(args)
     except ValidationError as error:
@@ -83,6 +106,8 @@ def main() -> int:
         print(f"{args.command} · {status_label}")
         if getattr(args, "out", None):
             print(args.out)
+        if args.command == "claude-code":
+            print(payload["settings"])
     return status
 
 

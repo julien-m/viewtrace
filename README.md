@@ -37,6 +37,10 @@ To collect browser evidence, follow [the web runner installation guide](runners/
 
 Read [the file formats](docs/formats.md) for mappings, profiles and evidence manifests. Output directories need an existing parent. Add `--json` to a leaf command for machine-readable output. Exit codes are `0` for satisfied checks, `1` for measured differences, `2` for invalid or incomplete inputs, and `3` for an internal failure.
 
+## Run automatically in Claude Code
+
+Enable the optional project-local hook to run ViewTrace after Claude Code changes your visual inputs. It uses the approved reference recorded in the LiveSpec feature. Follow [the installation guide](docs/claude-code.md) to prepare the scenario, enable the hook and inspect the reports.
+
 ## Migrate a contract
 
 Run `viewtrace import penflow-v2 --source ORIGINAL --out IMPORTED` to create a usage contract, a semantic projection and a record of the transformation. Keep the original and its historical verification available during migration. Read [the provenance record](PROVENANCE.md) for the reused schemas and fixture.
