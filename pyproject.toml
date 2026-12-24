@@ -1,6 +1,6 @@
 [project]
 name = "viewtrace"
-version = "0.2.0"
+version = "0.3.0"
 description = "Review portable UI contracts against independently observed product behavior and design."
 readme = "README.md"
 license = "MIT"

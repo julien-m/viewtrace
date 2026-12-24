@@ -35,7 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     verify = commands.add_parser("verify", help="Recompute a report from its inputs.")
     _add_path_flags(verify, "report", "prepared", "reference", "actual")
     claude_code = commands.add_parser(
-        "claude-code", help="Manage the optional local hook in a LiveSpec project."
+        "claude-code", help="Manage the optional local hook in a project."
     )
     hook_actions = claude_code.add_subparsers(dest="action", required=True)
     install = hook_actions.add_parser("install", help="Install or update the project hook.")

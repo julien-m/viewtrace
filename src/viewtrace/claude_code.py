@@ -15,7 +15,15 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, mkdtemp
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 
 from . import compare
 from .livespec_approval import approved_capture
@@ -36,10 +44,9 @@ _Text = Annotated[str, Field(min_length=1)]
 _Argv = Annotated[list[_Text], Field(min_length=1, max_length=50)]
 
 
-class _Config(BaseModel):
+class _Target(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
-    schema_version: Literal[1]
     spec: _Text
     watch: Annotated[list[_Text], Field(min_length=1, max_length=50)]
     server: _Argv
@@ -48,6 +55,43 @@ class _Config(BaseModel):
     rendered: _Text
     scenario: _Text
     profile: _Text
+
+
+class _Config(_Target):
+    """The original single-target format remains supported."""
+
+    schema_version: Literal[1]
+
+
+class _Check(_Target):
+    id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
+
+
+class _ProjectConfig(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    schema_version: Literal[2]
+    watch: Annotated[list[_Text], Field(max_length=50)] = Field(default_factory=list)
+    checks: Annotated[list[_Check], Field(min_length=1, max_length=50)]
+
+    @model_validator(mode="after")
+    def unique_checks(self) -> "_ProjectConfig":
+        if len({check.id for check in self.checks}) != len(self.checks):
+            raise ValueError("Check IDs must be unique.")
+        return self
+
+
+_ConfigInput = _Config | _ProjectConfig
+
+
+def _targets(config: _ConfigInput) -> dict[str, _Target]:
+    if isinstance(config, _Config):
+        return {"": config}
+    # Shared paths affect every group; per-group paths select only their consumers.
+    return {
+        check.id: check.model_copy(update={"watch": [*config.watch, *check.watch]})
+        for check in config.checks
+    }
 
 
 class _Event(BaseModel):
@@ -81,18 +125,40 @@ def _state(root: Path) -> Path:
     return folder
 
 
-def _load_config(root: Path, config_file: str, expected_digest: str | None) -> tuple[_Config, str]:
+def _load_config(
+    root: Path, config_file: str, expected_digest: str | None
+) -> tuple[_ConfigInput, str]:
     raw = read_link(root, config_file, MAX_MANIFEST_BYTES)
     digest = sha256(raw)
     if expected_digest is not None and digest != expected_digest:
         raise ValueError("The ViewTrace configuration changed. Review it and reinstall the hook.")
-    parse_json(raw)
-    config = _Config.model_validate_json(raw)
-    spec = _project_path(root, config.spec)
-    if not spec.is_relative_to(root / ".specs") or spec.suffix != ".md":
-        raise ValueError("spec must identify a LiveSpec Markdown file inside .specs.")
-    for value in (config.prepared, config.rendered, config.scenario, config.profile, *config.watch):
-        _project_path(root, value)
+    document = parse_json(raw)
+    version = document.get("schema_version") if isinstance(document, dict) else None
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("Unsupported ViewTrace hook configuration version.")
+    # Validate through the selected model so errors never display its input values.
+    config: _ConfigInput = (
+        _Config.model_validate_json(raw)
+        if version == 1
+        else _ProjectConfig.model_validate_json(raw)
+    )
+    livespec = (root / _LIVESPEC).is_file()
+    if isinstance(config, _Config) and not livespec:
+        raise ValueError("Version 1 requires a LiveSpec project root.")
+    for target in _targets(config).values():
+        spec = _project_path(root, target.spec)
+        if spec.suffix != ".md":
+            raise ValueError("spec must identify a Markdown approval document.")
+        if livespec and not spec.is_relative_to(root / ".specs"):
+            raise ValueError("spec must identify a LiveSpec Markdown file inside .specs.")
+        for value in (
+            target.prepared,
+            target.rendered,
+            target.scenario,
+            target.profile,
+            *target.watch,
+        ):
+            _project_path(root, value)
     return config, digest
 
 
@@ -105,7 +171,7 @@ def _settings(root: Path) -> dict[str, JsonValue]:
     return TypeAdapter(dict[str, JsonValue]).validate_python(parse_json(raw), strict=True)
 
 
-def _merged_hooks(settings: dict[str, JsonValue], command: str | None) -> None:
+def _merged_hooks(settings: dict[str, JsonValue], command: str | None, timeout: int) -> None:
     hooks = settings.get("hooks", {})
     if not isinstance(hooks, dict):
         raise TypeError("Claude Code settings hooks must be an object.")
@@ -134,7 +200,7 @@ def _merged_hooks(settings: dict[str, JsonValue], command: str | None) -> None:
             retained.append(
                 {
                     "matcher": _MATCHER,
-                    "hooks": [{"type": "command", "command": command, "timeout": _HOOK_TIMEOUT}],
+                    "hooks": [{"type": "command", "command": command, "timeout": timeout}],
                 }
             )
         if retained:
@@ -150,16 +216,19 @@ def _merged_hooks(settings: dict[str, JsonValue], command: str | None) -> None:
 def configure(root: Path, config_file: Path | None) -> tuple[dict[str, object], int]:
     """Install or remove ViewTrace's own entries in Claude Code project settings."""
     root = root.resolve(strict=True)
-    if not (root / _LIVESPEC).is_file():
-        raise ValueError("Run this command at a LiveSpec project root.")
     command = None
+    timeout = _HOOK_TIMEOUT
     if config_file is not None:
         relative = (
             config_file.relative_to(root) if config_file.is_absolute() else config_file
         ).as_posix()
         config, digest = _load_config(root, relative, None)
-        if _approval(root, config) is None:
-            raise ValueError("Approve the reference for every rendered case in LiveSpec first.")
+        targets = _targets(config)
+        for target in targets.values():
+            if _approval(root, target) is None:
+                raise ValueError("Approve the reference for every rendered case first.")
+        # Each independent runner has the original finite deadline, including its cleanup.
+        timeout = _HOOK_TIMEOUT * len(targets)
         command = (
             shlex.join([sys.executable, "-m", "viewtrace.cli", "claude-code", "dispatch"])
             + f" --project {_PROJECT_PATH} "
@@ -171,7 +240,7 @@ def configure(root: Path, config_file: Path | None) -> tuple[dict[str, object], 
         if command is not None and settings.get("disableAllHooks") is True:
             raise ValueError("Claude Code hooks are disabled in this project's settings.")
         before = json.dumps(settings, sort_keys=True)
-        _merged_hooks(settings, command)
+        _merged_hooks(settings, command, timeout)
         path = _project_path(root, _SETTINGS)
         changed = before != json.dumps(settings, sort_keys=True)
         if changed:
@@ -205,7 +274,7 @@ def _source_key(root: Path, patterns: list[str]) -> str:
     return digest.hexdigest()
 
 
-def _approval(root: Path, config: _Config) -> str | None:
+def _approval(root: Path, config: _Target) -> str | None:
     spec = _project_path(root, config.spec)
     if not spec.is_file():
         return None
@@ -253,7 +322,7 @@ def _owned_process(
             process.wait(timeout=3)
 
 
-def _capture(root: Path, config: _Config, actual: Path) -> None:
+def _capture(root: Path, config: _Target, actual: Path) -> None:
     with _owned_process(config.server, root, stdout=subprocess.PIPE) as server:
         identity = _server_ready(server)
         args = [
@@ -287,48 +356,82 @@ def _capture(root: Path, config: _Config, actual: Path) -> None:
                 raise ValueError(f"ViewTrace web capture failed with exit {runner.returncode}.")
 
 
-def _check(root: Path, config: _Config, event: _Event) -> str | None:
+def _source_keys(root: Path, targets: dict[str, _Target]) -> dict[str, str]:
+    return {name: _source_key(root, target.watch) for name, target in targets.items()}
+
+
+def _run_target(root: Path, state: Path, target: _Target, expected: str) -> str | None:
+    approved = _approval(root, target)
+    if approved is None:
+        return None
+    run = Path(mkdtemp(prefix="capture-", dir=state))
+    prepared = _project_path(root, target.prepared)
+    rendered = _project_path(root, target.rendered)
+    report, actual = run / "report", run / "actual"
+    _capture(root, target, actual)
+    _, code = compare.compare(prepared, rendered, actual, report)
+    replay, verified = compare.verify(report, prepared, rendered, actual)
+    if _source_key(root, target.watch) != expected or _approval(root, target) != approved:
+        raise ValueError("The source or approval changed during capture.")
+    verdict = "INCOMPLETE"
+    if replay["verified"] and verified == code:
+        verdict = {0: "PASS", 1: "DIVERGENT", 2: "INCOMPLETE"}[code]
+    return f"ViewTrace {verdict} · {report / 'report.md'}"
+
+
+def _snapshot_path(state: Path, event: _Event) -> Path:
+    return state / "pending" / sha256(f"{event.session_id}\0{event.tool_use_id}".encode())
+
+
+def _save_snapshot(snapshot: Path, keys: dict[str, str]) -> None:
+    pending = snapshot.parent
+    pending.mkdir(mode=0o700, exist_ok=True)
+    # Permission denials and interrupted Claude sessions can omit the matching post event.
+    cutoff = time.time() - _SNAPSHOT_AGE
+    for stale in pending.iterdir():
+        try:
+            if stale.stat().st_mtime < cutoff:
+                stale.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+    snapshot.write_text(json.dumps(keys), encoding="ascii")
+
+
+def _check(root: Path, config: _ConfigInput, event: _Event) -> str | None:
     state = _state(root)
-    pending = state / "pending"
-    token = sha256(f"{event.session_id}\0{event.tool_use_id}".encode())
-    snapshot = pending / token
+    targets = _targets(config)
+    snapshot = _snapshot_path(state, event)
+    after = _source_keys(root, targets)
     if event.hook_event_name == "PreToolUse":
-        pending.mkdir(mode=0o700, exist_ok=True)
-        # Permission denials and interrupted Claude sessions can omit the matching post event.
-        cutoff = time.time() - _SNAPSHOT_AGE
-        for stale in pending.iterdir():
-            try:
-                if stale.stat().st_mtime < cutoff:
-                    stale.unlink(missing_ok=True)
-            except FileNotFoundError:
-                continue
-        snapshot.write_text(_source_key(root, config.watch), encoding="ascii")
+        _save_snapshot(snapshot, after)
         return None
     try:
-        before = snapshot.read_text(encoding="ascii")
+        before = TypeAdapter(dict[str, str]).validate_json(snapshot.read_bytes())
     except FileNotFoundError as error:
         raise ValueError("The before-tool source snapshot is missing.") from error
-    snapshot.unlink(missing_ok=True)
-    after = _source_key(root, config.watch)
-    if after == before:
+    finally:
+        snapshot.unlink(missing_ok=True)
+    if before.keys() != after.keys():
+        raise ValueError("The before-tool snapshot belongs to a different configuration.")
+    selected = [name for name, digest in after.items() if before[name] != digest]
+    if not selected:
         return None
+    messages = []
     with _publisher_lock(state / "capture.lock"):
-        approved = _approval(root, config)
-        if approved is None:
-            return None
-        run = Path(mkdtemp(prefix="capture-", dir=state))
-        prepared = _project_path(root, config.prepared)
-        rendered = _project_path(root, config.rendered)
-        report, actual = run / "report", run / "actual"
-        _capture(root, config, actual)
-        _, code = compare.compare(prepared, rendered, actual, report)
-        replay, verified = compare.verify(report, prepared, rendered, actual)
-        if not replay["verified"] or verified != code:
-            return f"ViewTrace INCOMPLETE · {report / 'report.md'}"
-        if _source_key(root, config.watch) != after or _approval(root, config) != approved:
-            raise ValueError("The source or approval changed during capture.")
-        verdict = "PASS" if code == 0 else "DIVERGENT"
-        return f"ViewTrace {verdict} · {report / 'report.md'}"
+        for name in selected:
+            try:
+                result = _run_target(root, state, targets[name], after[name])
+            except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+                result = f"ViewTrace UNAVAILABLE · {error}"
+            if name:
+                messages.append(
+                    f"[{name}] {result or 'ViewTrace UNAVAILABLE · Reference not approved.'}"
+                )
+            elif result:
+                messages.append(result)
+    if _source_keys(root, targets) != after:
+        return "ViewTrace INCOMPLETE · Sources changed during the checks."
+    return "\n".join(messages) or None
 
 
 def dispatch(root: Path, config_path: Path, digest: str) -> int:

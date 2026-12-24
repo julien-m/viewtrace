@@ -133,3 +133,142 @@ def test_install_rejects_ambiguous_screen_approval(project: tuple[Path, Path, Pa
     spec.write_text(content + other + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Multiple LiveSpec rows"):
         configure(root, config)
+
+
+def _multi_config(root: Path, config: Path) -> Path:
+    original = json.loads(config.read_text(encoding="utf-8"))
+    original.pop("schema_version")
+    original["watch"] = ["src/checkout/*.css"]
+    second = {**original, "watch": ["src/settings/*.css"]}
+    result = root / "visual-project.json"
+    result.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "watch": ["src/shared/*.css"],
+                "checks": [
+                    {"id": "checkout", **original},
+                    {"id": "settings", **second},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return result
+
+
+def test_project_hook_selects_affected_checks(
+    project: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from viewtrace import claude_code
+
+    root, config, _ = project
+    multi = _multi_config(root, config)
+    loaded, _ = claude_code._load_config(root, multi.name, None)
+    assert configure(root, multi)[0]["changed"] is True
+    assert configure(root, multi)[0]["changed"] is False
+    events = {
+        event: claude_code._Event(
+            hook_event_name=event, tool_name="Bash", tool_use_id="tool-test", session_id="test"
+        )
+        for event in ("PreToolUse", "PostToolUse")
+    }
+    source = root / "src"
+    for folder in ("checkout", "settings", "shared", "other"):
+        (source / folder).mkdir(parents=True)
+    observed = []
+
+    def observe(root, state, target, expected):
+        observed.append(target.id)
+        return "ViewTrace PASS"
+
+    monkeypatch.setattr(claude_code, "_run_target", observe)
+
+    def change(folder: str, *, remove: bool = False) -> str | None:
+        assert claude_code._check(root, loaded, events["PreToolUse"]) is None
+        file = source / folder / "test.css"
+        if remove:
+            file.unlink()
+        else:
+            file.write_text("body {}", encoding="utf-8")
+        return claude_code._check(root, loaded, events["PostToolUse"])
+
+    assert change("other") is None
+    assert observed == []
+    assert change("checkout") == "[checkout] ViewTrace PASS"
+    assert change("checkout", remove=True) == "[checkout] ViewTrace PASS"
+    assert change("settings") == "[settings] ViewTrace PASS"
+    assert change("shared") == "[checkout] ViewTrace PASS\n[settings] ViewTrace PASS"
+    assert observed == ["checkout", "checkout", "settings", "checkout", "settings"]
+
+
+def test_project_configuration_rejects_duplicate_ids(project: tuple[Path, Path, Path]) -> None:
+    root, config, _ = project
+    multi = _multi_config(root, config)
+    body = json.loads(multi.read_text(encoding="utf-8"))
+    body["checks"][1]["id"] = body["checks"][0]["id"]
+    multi.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(ValueError, match="Check IDs must be unique"):
+        configure(root, multi)
+
+
+def test_version_two_supports_a_project_without_livespec(project: tuple[Path, Path, Path]) -> None:
+    root, config, _ = project
+    multi = _multi_config(root, config)
+    config_payload = json.loads(multi.read_text(encoding="utf-8"))
+    spec = root / config_payload["checks"][0]["spec"]
+    outside = root / "approved-screens.md"
+    outside.write_text(
+        spec.read_text(encoding="utf-8").replace("../../../visual/", "visual/"),
+        encoding="utf-8",
+    )
+    (root / ".specs/spec-system.md").unlink()
+    for check in config_payload["checks"]:
+        check["spec"] = outside.name
+    multi.write_text(json.dumps(config_payload), encoding="utf-8")
+    assert configure(root, multi)[0]["changed"] is True
+    assert configure(root, None)[0]["changed"] is True
+
+
+@pytest.mark.parametrize("version", [None, 3])
+def test_invalid_config_version_does_not_expose_input(
+    project: tuple[Path, Path, Path], version: int | None
+) -> None:
+    root, config, _ = project
+    data = {"server": ["DUMMY_SECRET=abc123"]}
+    if version is not None:
+        data["schema_version"] = version
+    config.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(
+        ValueError, match="Unsupported ViewTrace hook configuration version"
+    ) as error:
+        configure(root, config)
+    assert "DUMMY_SECRET" not in str(error.value)
+
+
+def test_project_hook_continues_after_one_failed_check(
+    project: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from viewtrace import claude_code
+
+    root, config, _ = project
+    multi = _multi_config(root, config)
+    loaded, _ = claude_code._load_config(root, multi.name, None)
+    source = root / "src/shared"
+    source.mkdir(parents=True)
+    before = claude_code._Event(
+        hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="tool-test", session_id="test"
+    )
+    after = before.model_copy(update={"hook_event_name": "PostToolUse"})
+
+    def observe(root, state, target, expected):
+        if target.id == "checkout":
+            raise ValueError("Reference unavailable")
+        return "ViewTrace PASS"
+
+    monkeypatch.setattr(claude_code, "_run_target", observe)
+    assert claude_code._check(root, loaded, before) is None
+    (source / "tokens.css").write_text("body {}", encoding="utf-8")
+    assert claude_code._check(root, loaded, after) == (
+        "[checkout] ViewTrace UNAVAILABLE · Reference unavailable\n[settings] ViewTrace PASS"
+    )
