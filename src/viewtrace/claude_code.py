@@ -1,4 +1,4 @@
-"""Install and dispatch the optional project-local Claude Code visual check."""
+"""Install and dispatch the optional Claude Code visual checks."""
 
 import hashlib
 import json
@@ -131,7 +131,7 @@ def _load_config(
     raw = read_link(root, config_file, MAX_MANIFEST_BYTES)
     digest = sha256(raw)
     if expected_digest is not None and digest != expected_digest:
-        raise ValueError("The ViewTrace configuration changed. Review it and reinstall the hook.")
+        raise ValueError("The ViewTrace configuration changed. Review and authorize it again.")
     document = parse_json(raw)
     version = document.get("schema_version") if isinstance(document, dict) else None
     if type(version) is not int or version not in (1, 2):
@@ -162,8 +162,7 @@ def _load_config(
     return config, digest
 
 
-def _settings(root: Path) -> dict[str, JsonValue]:
-    path = _project_path(root, _SETTINGS)
+def _settings(path: Path) -> dict[str, JsonValue]:
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -219,6 +218,8 @@ def configure(root: Path, config_file: Path | None) -> tuple[dict[str, object], 
     command = None
     timeout = _HOOK_TIMEOUT
     if config_file is not None:
+        if _registry_path(root).exists():
+            raise ValueError("Unregister this project before installing a project-local hook.")
         relative = (
             config_file.relative_to(root) if config_file.is_absolute() else config_file
         ).as_posix()
@@ -230,31 +231,111 @@ def configure(root: Path, config_file: Path | None) -> tuple[dict[str, object], 
         # Each independent runner has the original finite deadline, including its cleanup.
         timeout = _HOOK_TIMEOUT * len(targets)
         command = (
-            shlex.join([sys.executable, "-m", "viewtrace.cli", "claude-code", "dispatch"])
+            shlex.join([sys.executable, "-I", "-m", "viewtrace.cli", "claude-code", "dispatch"])
             + f" --project {_PROJECT_PATH} "
             + shlex.join(["--config", relative, "--digest", digest])
             + f" {_STATE_KEY}"
         )
-    with _publisher_lock(_state(root) / "settings.lock"):
-        settings = _settings(root)
+    path = _project_path(root, _SETTINGS)
+    return _configure_settings(path, _state(root) / "settings.lock", command, timeout)
+
+
+def _write_json(path: Path, document: dict[str, JsonValue]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write((json.dumps(document, indent=2) + "\n").encode())
+            stream.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _configure_settings(
+    path: Path, lock: Path, command: str | None, timeout: int
+) -> tuple[dict[str, object], int]:
+    with _publisher_lock(lock):
+        settings = _settings(path)
         if command is not None and settings.get("disableAllHooks") is True:
-            raise ValueError("Claude Code hooks are disabled in this project's settings.")
+            raise ValueError("Claude Code hooks are disabled in these settings.")
         before = json.dumps(settings, sort_keys=True)
         _merged_hooks(settings, command, timeout)
-        path = _project_path(root, _SETTINGS)
         changed = before != json.dumps(settings, sort_keys=True)
         if changed:
-            path.parent.mkdir(exist_ok=True)
-            # Atomic replacement keeps Claude Code from reading a partially written document.
-            with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-                temporary = Path(stream.name)
-                try:
-                    stream.write((json.dumps(settings, indent=2) + "\n").encode())
-                    stream.flush()
-                    os.replace(temporary, path)
-                finally:
-                    temporary.unlink(missing_ok=True)
+            _write_json(path, settings)
     return {"settings": str(path), "installed": command is not None, "changed": changed}, 0
+
+
+def _claude_home() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").resolve()
+
+
+def _registry_path(root: Path, home: Path | None = None) -> Path:
+    return (home or _claude_home()) / "viewtrace/projects" / (sha256(os.fsencode(root)) + ".json")
+
+
+class _Registration(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    config: _Text
+    digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+def configure_global(install: bool) -> tuple[dict[str, object], int]:
+    home = _claude_home()
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    command = None
+    if install:
+        command = (
+            shlex.join([sys.executable, "-I", "-m", "viewtrace.cli", "claude-code", "dispatch-global"])
+            + f" --project {_PROJECT_PATH} "
+            + shlex.join(["--registry-home", str(home)])
+            + f" {_STATE_KEY}"
+        )
+    return _configure_settings(
+        home / "settings.json", home / "viewtrace-settings.lock", command, _HOOK_TIMEOUT * 50
+    )
+
+
+def register(root: Path, config_file: Path | None) -> tuple[dict[str, object], int]:
+    """Authorize project-specific inputs without adding a project hook."""
+    root = root.resolve(strict=True)
+    path = _registry_path(root)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _publisher_lock(path.with_suffix(".lock")):
+        if config_file is None:
+            changed = path.exists()
+            path.unlink(missing_ok=True)
+        else:
+            relative = (
+                config_file.relative_to(root) if config_file.is_absolute() else config_file
+            ).as_posix()
+            config, digest = _load_config(root, relative, None)
+            for target in _targets(config).values():
+                if _approval(root, target) is None:
+                    raise ValueError("Approve the reference for every rendered case first.")
+            document: dict[str, JsonValue] = {"config": relative, "digest": digest}
+            changed = _settings(path) != document
+            # Remove the legacy hook before activating the global registration.
+            configure(root, None)
+            if changed:
+                _write_json(path, document)
+    return {"settings": str(path), "registered": config_file is not None, "changed": changed}, 0
+
+
+def dispatch_global(root: Path, home: Path | None = None) -> int:
+    """Select the authorized recipe for Claude Code's current project."""
+    root = root.resolve()
+    path = _registry_path(root, home)
+    try:
+        registration = _Registration.model_validate_json(path.read_bytes())
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValidationError):
+        print("ViewTrace: invalid project registration", file=sys.stderr)
+        return 1
+    return dispatch(root, Path(registration.config), registration.digest)
 
 
 def _source_key(root: Path, patterns: list[str]) -> str:

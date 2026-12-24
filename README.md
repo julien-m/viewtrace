@@ -39,7 +39,7 @@ Read [the file formats](docs/formats.md) for mappings, profiles and evidence man
 
 ## Run automatically in Claude Code
 
-Enable the optional project-local hook to run ViewTrace after Claude Code changes your visual inputs. It supports multiple views, scenarios and profiles in one installation, with per-check approved references and watch patterns. Follow [the installation guide](docs/claude-code.md) to prepare the scenario, enable the hook and inspect the reports.
+Install the optional user-wide hook once and register each trusted project configuration to run ViewTrace after Claude Code changes your visual inputs. It supports multiple views, scenarios and profiles across registered projects, with per-check approved references and watch patterns. Follow [the installation guide](docs/claude-code.md) to prepare the scenario, enable the hook and inspect the reports.
 
 ## Migrate a contract
 

@@ -272,3 +272,81 @@ def test_project_hook_continues_after_one_failed_check(
     assert claude_code._check(root, loaded, after) == (
         "[checkout] ViewTrace UNAVAILABLE · Reference unavailable\n[settings] ViewTrace PASS"
     )
+
+
+def test_global_hook_routes_registered_projects(
+    project: tuple[Path, Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import io
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    from viewtrace import claude_code
+
+    root, config, _ = project
+    other = tmp_path / "other"
+    shutil.copytree(root, other)
+    unknown = tmp_path / "unknown"
+    unknown.mkdir()
+    home = tmp_path / "claude"
+    home.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    settings = home / "settings.json"
+    original = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}
+    settings.write_text(json.dumps(original))
+    configure(root, config)
+    assert claude_code.configure_global(True)[0]["changed"] is True
+    assert claude_code.configure_global(True)[0]["changed"] is False
+    installed = settings.read_bytes()
+    assert claude_code.register(root, config)[0]["registered"] is True
+    assert claude_code.register(root, config)[0]["changed"] is False
+    claude_code.register(other, other / config.name)
+    assert settings.read_bytes() == installed
+    command = json.loads(installed)["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+    shadow = unknown / "viewtrace"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("from pathlib import Path; Path('executed').touch()")
+    (shadow / "cli.py").touch()
+    result = subprocess.run(
+        command, shell=True, cwd=unknown,
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(unknown),
+             "CLAUDE_CONFIG_DIR": str(unknown)},
+        input=b"{}", capture_output=True, check=True,
+    )
+    assert result.stdout == b""
+    assert result.stderr == b""
+    assert not (unknown / "executed").exists()
+    assert not (other / ".claude/settings.local.json").exists()
+    assert "viewtrace-claude-code" not in (root / ".claude/settings.local.json").read_text()
+    visited: list[Path] = []
+
+    def check(root: Path, config: object, event: object) -> str:
+        visited.append(root)
+        return "ViewTrace PASS"
+
+    monkeypatch.setattr(claude_code, "_check", check)
+    event = json.dumps({
+        "hook_event_name": "PostToolUse", "tool_name": "Edit",
+        "tool_use_id": "tool", "session_id": "session",
+    }).encode()
+
+    def dispatch(project_root: Path) -> str:
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(event)))
+        assert claude_code.dispatch_global(project_root) == 0
+        return capsys.readouterr().out
+
+    assert "ViewTrace PASS" in dispatch(root)
+    assert "ViewTrace PASS" in dispatch(other)
+    assert dispatch(unknown) == ""
+    config.write_text(config.read_text() + "\n")
+    assert "configuration changed" in dispatch(root)
+    assert visited == [root, other]
+    claude_code.register(other, None)
+    assert dispatch(other) == ""
+    claude_code.configure_global(False)
+    assert json.loads(settings.read_text()) == original
